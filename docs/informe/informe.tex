@@ -1,0 +1,409 @@
+\documentclass[conference]{IEEEtran}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage[spanish,es-tabla,es-nodecimaldot,es-noshorthands]{babel}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{amsmath,amssymb}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,babel}
+\usepackage{url}
+\usepackage{xcolor}
+\usepackage[hidelinks]{hyperref}
+\usepackage{cite}
+
+\begin{document}
+
+\title{¿Lloverá mañana en Cartagena? Predicción de la ocurrencia de lluvia diaria con aprendizaje automático y datos abiertos del IDEAM}
+
+\author{\IEEEauthorblockN{David Peláez Mejía (T00079273) \quad Jose Alejandro Pereira (T00079768)}
+\IEEEauthorblockA{Ingeniería de Sistemas y Computación, Universidad Tecnológica de Bolívar\\
+Cartagena de Indias, Colombia\\
+Repositorio: \url{https://github.com/Davidpel31/lluvia-cartagena}}}
+
+\maketitle
+
+\begin{abstract}
+Las lluvias intensas afectan la movilidad y los barrios vulnerables de Cartagena, pero quienes dependen del clima para trabajar no cuentan con una herramienta local y sencilla que estime si lloverá al día siguiente. Este trabajo formula esa pregunta como una tarea de clasificación binaria supervisada: a partir de las mediciones diarias de la estación del Aeropuerto Rafael Núñez (IDEAM, 2010--2025), predecir si al día siguiente caerá al menos 1~mm de lluvia. Se comparan una regresión logística y un Random Forest contra dos líneas base, mayoritario y persistencia, con partición temporal, ajuste de hiperparámetros por validación cruzada temporal y un umbral de decisión elegido sin mirar los datos de prueba. En la prueba final (2023--2025, 793 días), la regresión logística elegida en validación obtuvo F1~=~0,478 y AUC~=~0,772, frente a F1~=~0,365 de la persistencia, superando la meta declarada antes de experimentar (+0,10). El análisis de 251 errores muestra que el modelo depende sobre todo de la época del año: detecta 3 de cada 4 días de lluvia, pero con muchas falsas alarmas, y falla en las lluvias atípicas de la temporada seca. Se incluye un prototipo en Streamlit.
+\end{abstract}
+
+\begin{IEEEkeywords}
+predicción de lluvia, clasificación binaria, regresión logística, Random Forest, desbalance de clases, validación temporal, Cartagena.
+\end{IEEEkeywords}
+
+\section{Introducción}
+
+En Cartagena, unas pocas horas de lluvia bastan para inundar calles y barrios. En octubre de 2026, cuatro horas de lluvia afectaron ocho barrios, desbordaron arroyos y caños y dejaron 40 familias afectadas en Las Palmeritas~\cite{rcn2026}; en junio de 2025, las lluvias causaron emergencias en diez barrios, entre ellos Olaya Herrera y Nuevo Oriente~\cite{heraldo2025}. Vendedores de playa, mototaxistas, pescadores y organizadores de eventos toman decisiones diarias según el clima, y hoy lo hacen con el pronóstico general o mirando el cielo.
+
+Este proyecto no pretende reemplazar los pronósticos oficiales del IDEAM, que usan modelos atmosféricos y redes de observación mucho más amplias. Su objetivo es más acotado: medir qué tan lejos se puede llegar con un modelo sencillo de aprendizaje automático, entrenado solo con datos públicos de una estación local, frente a reglas de sentido común. La pregunta que responde es:
+
+\textit{¿Puede un modelo de aprendizaje automático entrenado con las mediciones diarias de la estación del aeropuerto de Cartagena superar en al menos 0,10 de F1 a la regla «mañana será igual que hoy» al predecir si lloverá al día siguiente?}
+
+\section{Trabajo relacionado}
+
+La predicción de lluvia con aprendizaje automático se ha abordado con enfoques de distinta complejidad. Barrera-Animas et al.~\cite{barrera2022} compararon redes LSTM, XGBoost y ensambles con registros de 2000 a 2020 de cinco ciudades del Reino Unido; encontraron que las LSTM con pocas capas ocultas daban los mejores resultados para predecir volúmenes de lluvia por hora. En Colombia, Niño Medina et al.~\cite{nino2024} predijeron la precipitación mensual en Boyacá con datos CHIRPS (satélite y estaciones) y compararon ARIMA, regresión con bosques aleatorios y LSTM, siendo la LSTM la de menor error. A diferencia de esos trabajos, que predicen \emph{cantidades} con muchas variables o datos satelitales, aquí se predice la \emph{ocurrencia} diaria de lluvia en un clima caribeño con una sola estación, lo que favorece modelos más simples e interpretables.
+
+En cuanto a los métodos, el Random Forest~\cite{breiman2001} combina muchos árboles de decisión entrenados con muestras y variables aleatorias, lo que reduce la varianza y captura relaciones no lineales; la regresión logística es un clasificador lineal probabilístico, interpretable a partir de sus pesos~\cite{aima}. Dos aspectos metodológicos guían la evaluación. Primero, con clases desbalanceadas la exactitud y la curva ROC pueden dar una visión demasiado optimista, por lo que conviene centrarse en la precisión y el recall de la clase minoritaria~\cite{saito2015}. Segundo, en series de tiempo la validación cruzada aleatoria puede filtrar información del futuro; Bergmeir y Benítez~\cite{bergmeir2012} analizan esquemas que respetan el orden temporal, y Kaufman et al.~\cite{kaufman2012} describen cómo la fuga de datos (\emph{leakage}) infla los resultados. La implementación usa scikit-learn~\cite{sklearn}.
+
+\section{Formulación del problema}
+
+\subsection{Descripción PEAS}
+
+\begin{table}[!t]
+\centering
+\caption{Descripción PEAS del sistema}
+\label{tab:peas}
+\begin{tabular}{p{1.6cm}p{5.6cm}}
+\toprule
+\textbf{Desempeño} & F1 de la clase «llueve» (principal) y AUC (secundaria), en días no vistos. \\
+\textbf{Entorno} & Clima de Cartagena observado desde la estación 14015080 del IDEAM. \\
+\textbf{Actuadores} & Probabilidad de lluvia para mañana y decisión «llueve / no llueve». \\
+\textbf{Sensores} & Lluvia, temperatura máxima y mínima, humedad relativa máxima y mínima del día, y mes del año. \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+La Tabla~\ref{tab:peas} resume el sistema. El entorno es \emph{parcialmente observable} (una estación no ve los sistemas atmosféricos que se acercan), \emph{estocástico} (las mismas condiciones de hoy pueden dar o no lluvia mañana), \emph{secuencial} (el clima de hoy depende del de ayer), \emph{dinámico} y de \emph{un solo agente}.
+
+\subsection{Definición formal de la tarea}
+
+Sea $\mathbf{x}_t \in \mathbb{R}^8$ el vector de mediciones del día $t$: lluvia en mm ($P_t$), indicador $\mathbf{1}[P_t \geq 1]$, temperaturas máxima y mínima, humedades máxima y mínima, y el mes codificado como $\sin(2\pi m/12)$ y $\cos(2\pi m/12)$ para respetar que diciembre está junto a enero. La etiqueta es
+\begin{equation}
+y_t = \mathbf{1}\left[P_{t+1} \geq 1\ \text{mm}\right].
+\end{equation}
+Se aprende una función $f:\mathbb{R}^8\rightarrow[0,1]$ que estima $\Pr(y_t=1 \mid \mathbf{x}_t)$, y la decisión es $\hat{y}_t = \mathbf{1}[f(\mathbf{x}_t) \geq \tau]$, donde el umbral $\tau$ se elige para maximizar F1. El criterio de éxito, declarado en la propuesta antes de experimentar, es $F1_{\text{modelo}} - F1_{\text{persistencia}} \geq 0{,}10$ en el conjunto de prueba. La Tabla~\ref{tab:variables} describe las variables de entrada; todas se conocen al final del día $t$, por lo que no hay información del futuro en la entrada.
+
+\begin{table}[!t]
+\centering
+\caption{Variables de entrada del modelo}
+\label{tab:variables}
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{p{2.15cm}p{0.75cm}p{4.35cm}}
+\toprule
+\textbf{Variable} & \textbf{Unidad} & \textbf{Descripción} \\
+\midrule
+\texttt{lluvia\_mm} & mm & Precipitación acumulada del día (día pluviométrico) \\
+\texttt{llueve\_hoy} & 0/1 & 1 si la lluvia del día fue ${\geq}1$ mm \\
+\texttt{tmax}, \texttt{tmin} & °C & Temperatura máxima y mínima del día \\
+\texttt{hr\_max}, \texttt{hr\_min} & \% & Humedad relativa calculada máxima y mínima \\
+\texttt{mes\_sin}, \texttt{mes\_cos} & -- & Mes codificado de forma cíclica \\
+\midrule
+\texttt{llueve\_manana} & 0/1 & \textbf{Etiqueta}: 1 si mañana llueve ${\geq}1$ mm \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{Datos}
+
+\subsection{Origen y licencia}
+
+Los datos provienen del sistema DHIME del IDEAM~\cite{dhime}: valores diarios de la estación 14015080 (Aeropuerto Rafael Núñez) entre el 1 de enero de 2010 y el 31 de diciembre de 2025, con cinco parámetros: día pluviométrico, temperatura máxima y mínima diaria, y humedad relativa calculada máxima y mínima diaria. Los términos de DHIME indican que el uso de los datos es responsabilidad del usuario y prohíben su comercialización; este proyecto es académico y no usa datos personales. Las capturas de los términos están en el repositorio. Parte de los datos tiene nivel de aprobación «preliminar», es decir, datos crudos sujetos a cambios.
+
+\subsection{Estadísticas descriptivas}
+
+Hay 5.844 días, de los cuales 5.254 (90~\%) tienen las cinco variables. La Tabla~\ref{tab:descriptivas} resume cada variable. La precipitación tiene entre 99~\% y 100~\% de cobertura todos los años; temperatura y humedad superan el 95~\%, salvo en 2016 ($\approx$57~\%) y la humedad de 2025, que solo llega hasta febrero (24~\%). La temperatura varía muy poco (desviación de 1,3~°C), como es típico del Caribe, mientras que la lluvia es muy asimétrica: la mayoría de los días es cero y hay eventos de más de 200~mm.
+
+\begin{table}[!t]
+\centering
+\caption{Estadísticas descriptivas de las variables diarias (2010--2025)}
+\label{tab:descriptivas}
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{lccccc}
+\toprule
+\textbf{Variable} & \textbf{Media} & \textbf{Desv.} & \textbf{Mín.} & \textbf{Máx.} & \textbf{Falt.} \\
+\midrule
+Lluvia (mm) & 3,1 & 11,2 & 0,0 & 222,0 & 0,2~\% \\
+Temp. máxima (°C) & 32,4 & 1,3 & 26,5 & 38,0 & 3,0~\% \\
+Temp. mínima (°C) & 25,4 & 1,3 & 21,0 & 28,6 & 3,5~\% \\
+Humedad máx. (\%) & 89,9 & 4,7 & 70,0 & 100,0 & 8,9~\% \\
+Humedad mín. (\%) & 69,9 & 7,0 & 33,0 & 100,0 & 8,9~\% \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Llueve (${\geq}1$~mm) el 20,8~\% de los días, con una estacionalidad marcada (Fig.~\ref{fig:mes}): en entrenamiento, la probabilidad de lluvia va de 0~\% en enero y febrero a 43~\% en octubre. Con base en esto se definen tres temporadas: seca (diciembre--abril), transición (mayo--julio) y lluviosa (agosto--noviembre). El desbalance de clases (aproximadamente 1 día de lluvia por cada 4 secos) es la razón para usar F1 y no exactitud.
+
+\begin{figure}[!t]
+\centering
+\includegraphics[width=\columnwidth]{figuras/lluvia_mes.pdf}
+\caption{Porcentaje de días con lluvia (${\geq}1$~mm) por mes en el conjunto de entrenamiento (2010--2020).}
+\label{fig:mes}
+\end{figure}
+
+\subsection{Preprocesamiento}
+
+Se unieron los archivos de DHIME en una tabla con una fila por día. Se recortó a 100~\% un valor de humedad de 101~\%, se marcó como faltante una temperatura máxima de 40,4~°C (atípica para Cartagena) y se verificó que no hubiera días con mínima mayor que máxima. Los días sin todas las variables se excluyen y todos los modelos se comparan sobre los mismos días. Se descartó el viento: la única serie diaria descargable termina en febrero de 2020 y no cubre validación ni prueba. También se probaron variables derivadas (lluvia acumulada de tres días, lluvia de ayer, rango térmico y cambio de humedad), que no mejoraron el AUC en validación cruzada (0,778 en ambos casos para la regresión logística), por lo que se mantuvieron las ocho variables originales.
+
+\subsection{Partición}
+
+Para evitar fuga de datos~\cite{kaufman2012}, la partición es temporal y no aleatoria: entrenamiento 2010--2020 (3.736 días útiles), validación 2021--2022 (713) y prueba 2023--2025 (793: 358 de 2023, 348 de 2024 y 87 de 2025). La prueba se evaluó una sola vez, al final.
+
+\section{Método}
+
+\subsection{Líneas base}
+
+\textbf{Mayoritario}: predice siempre la clase más frecuente («no llueve»). \textbf{Persistencia}: predice que mañana pasará lo mismo que hoy, $\hat{y}_t = \mathbf{1}[P_t \geq 1]$. La persistencia es la línea base exigente, porque el clima tiene inercia.
+
+\subsection{Modelos y justificación}
+
+Se comparan dos modelos de la ruta de aprendizaje supervisado~\cite{aima}. La \textbf{regresión logística} es la opción natural para una salida binaria con pocas variables: estima directamente una probabilidad, sus pesos se pueden interpretar y, con regularización, resiste el sobreajuste. El \textbf{Random Forest}~\cite{breiman2001} se eligió como alternativa no lineal: puede capturar interacciones (por ejemplo, humedad alta solo en temporada lluviosa) sin necesidad de escalar variables. No se usaron redes LSTM~\cite{barrera2022,nino2024} porque con una sola estación y ocho variables diarias su complejidad no se justifica y se pierde interpretabilidad.
+
+\subsection{Ajuste de hiperparámetros y umbral}
+
+Los hiperparámetros se buscaron en rejilla con validación cruzada temporal de cinco cortes (\texttt{TimeSeriesSplit}) sobre 2010--2020~\cite{bergmeir2012}, optimizando el AUC porque no depende del umbral. La Tabla~\ref{tab:hiper} detalla las rejillas probadas (8 combinaciones para la regresión logística y 48 para el Random Forest, con 300 árboles). Como la lluvia es la clase minoritaria, el umbral de 0,5 casi nunca predice «llueve»; por eso el umbral $\tau$ se eligió maximizando F1 sobre las predicciones fuera de muestra de los mismos cortes temporales, sin mirar validación ni prueba. El modelo final se eligió por F1 en validación. Para la evaluación en prueba se reentrenó con 2010--2022 y se volvió a estimar $\tau$ de la misma forma.
+
+\subsection{Arquitectura}
+
+La Fig.~\ref{fig:arquitectura} muestra el flujo completo, que se ejecuta con \texttt{python src/main.py} con semilla fija (42).
+
+\begin{figure}[!t]
+\centering
+\begin{tikzpicture}[
+  caja/.style={draw, rounded corners=2pt, align=center, font=\scriptsize, minimum height=0.75cm, text width=2.15cm, fill=blue!5},
+  flecha/.style={-{Stealth[length=2mm]}, thick}]
+\node[caja] (dhime) {CSV de DHIME\\(5 parámetros)};
+\node[caja, right=0.35cm of dhime] (prep) {Limpieza y\\etiqueta $y_t$};
+\node[caja, right=0.35cm of prep] (part) {Partición\\temporal};
+\node[caja, below=0.55cm of part] (cv) {Rejilla +\\\texttt{TimeSeriesSplit}};
+\node[caja, left=0.35cm of cv] (umb) {Umbral $\tau$\\fuera de muestra};
+\node[caja, left=0.35cm of umb] (val) {Comparación en\\validación};
+\node[caja, below=0.55cm of val] (prueba) {Evaluación única\\en prueba};
+\node[caja, right=0.35cm of prueba] (err) {Errores y\\temporadas};
+\node[caja, right=0.35cm of err] (app) {Modelo final +\\app Streamlit};
+\draw[flecha] (dhime) -- (prep); \draw[flecha] (prep) -- (part); \draw[flecha] (part) -- (cv);
+\draw[flecha] (cv) -- (umb); \draw[flecha] (umb) -- (val); \draw[flecha] (val) -- (prueba);
+\draw[flecha] (prueba) -- (err); \draw[flecha] (err) -- (app);
+\end{tikzpicture}
+\caption{Flujo del sistema, desde los datos crudos hasta el prototipo.}
+\label{fig:arquitectura}
+\end{figure}
+
+\section{Experimentos y resultados}
+
+\subsection{Configuración experimental}
+
+Todo el experimento se ejecuta con un solo comando (\texttt{python src/main.py}) en unos dos minutos en un computador personal, sin GPU, con Python~3.12--3.13, scikit-learn~1.5.2 y pandas~2.2.3 (versiones fijadas en \texttt{requirements.txt}). La semilla es 42 para todos los procesos aleatorios. El experimento completo se ejecutó dos veces desde cero con resultados idénticos, y las líneas base del Hito~2 se reprodujeron además en otro equipo siguiendo el README. Cada tabla y figura de este informe se genera desde los archivos de \texttt{experiments/}.
+
+\subsection{Ajuste}
+
+\begin{table}[!t]
+\centering
+\caption{Hiperparámetros probados y elegidos (AUC en validación cruzada temporal, 5 cortes)}
+\label{tab:hiper}
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{p{1.55cm}p{3.3cm}p{2.6cm}}
+\toprule
+\textbf{Modelo} & \textbf{Rejilla} & \textbf{Elegido} \\
+\midrule
+Reg. logística & $C$: 0,01; 0,1; 1; 10 \newline pesos: ninguno, balanceados & $C=0{,}01$, sin pesos \newline AUC $0{,}782\pm0{,}032$ \newline umbral 0,26 \\
+\midrule
+Random Forest (300 árboles) & profundidad: 4, 6, 8, sin límite \newline hojas mín.: 5, 20, 50 \newline variables: raíz, 50~\% \newline pesos: ninguno, balanceados & profundidad 4, hojas 50, raíz, sin pesos \newline AUC $0{,}779\pm0{,}028$ \newline umbral 0,28 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+La Tabla~\ref{tab:hiper} resume la búsqueda. La mejor regresión logística usó $C=0{,}01$ sin pesos de clase (AUC en validación cruzada $0{,}782\pm0{,}032$, umbral 0,26). El mejor Random Forest usó profundidad 4, hojas mínimas de 50 y raíz de las variables sin pesos de clase ($0{,}779\pm0{,}028$, umbral 0,28). Que ganaran la regularización fuerte y los árboles poco profundos indica que la señal es débil y que modelos más complejos tienden a sobreajustar. Repetido con cinco semillas, el Random Forest dio en validación F1 $=0{,}419\pm0{,}005$ y AUC $=0{,}756\pm0{,}002$, es decir, resultados estables.
+
+\subsection{Comparación}
+
+\begin{table}[!t]
+\centering
+\caption{Resultados en validación (2021--2022) y prueba (2023--2025)}
+\label{tab:resultados}
+\setlength{\tabcolsep}{2.6pt}
+\begin{tabular}{lcccccc}
+\toprule
+& \multicolumn{2}{c}{\textbf{Validación}} & \multicolumn{4}{c}{\textbf{Prueba}} \\
+\cmidrule(lr){2-3}\cmidrule(lr){4-7}
+\textbf{Modelo} & F1 & AUC & F1 & AUC & Prec. & Recall \\
+\midrule
+Mayoritario & 0,000 & 0,500 & 0,000 & 0,500 & 0,000 & 0,000 \\
+Persistencia & 0,394 & 0,613 & 0,365 & 0,606 & 0,366 & 0,364 \\
+\textbf{Reg. logística}$^\ast$ & \textbf{0,436} & 0,739 & \textbf{0,478} & 0,772 & 0,352 & 0,747 \\
+Random Forest & 0,408 & 0,756 & 0,515 & 0,784 & 0,361 & 0,896 \\
+\bottomrule
+\multicolumn{7}{l}{\footnotesize $^\ast$Elegido en validación. Umbral en prueba: 0,19 (ambos).}
+\end{tabular}
+\end{table}
+
+La Tabla~\ref{tab:resultados} y la Fig.~\ref{fig:f1} resumen los resultados. El mayoritario alcanza 80,6~\% de exactitud en prueba sin predecir un solo día de lluvia, lo que confirma que la exactitud no sirve como métrica en este problema~\cite{saito2015}. En prueba, la regresión logística obtuvo F1~=~0,478 frente a 0,365 de la persistencia: una mejora de 0,113, que \textbf{cumple la meta} de 0,10. Detectó 115 de los 154 días de lluvia (recall 0,747), a costa de 212 falsas alarmas (precisión 0,352).
+
+El Random Forest obtuvo un F1 aún mayor en prueba (0,515), pero en validación había sido inferior (0,408 frente a 0,436). Se mantiene la regresión logística como modelo oficial: cambiarlo después de ver la prueba sería usar la prueba para elegir, lo que invalidaría la evaluación. La diferencia entre ambos modelos también muestra cuánto varían los resultados de un período a otro.
+
+\begin{table}[!t]
+\centering
+\caption{Matrices de confusión en prueba (793 días, 154 con lluvia al día siguiente)}
+\label{tab:confusion}
+\setlength{\tabcolsep}{5pt}
+\begin{tabular}{lcccc}
+\toprule
+\textbf{Modelo} & \textbf{VP} & \textbf{FN} & \textbf{FP} & \textbf{VN} \\
+\midrule
+Mayoritario & 0 & 154 & 0 & 639 \\
+Persistencia & 56 & 98 & 97 & 542 \\
+Reg. logística & 115 & 39 & 212 & 427 \\
+Random Forest & 138 & 16 & 244 & 395 \\
+\bottomrule
+\multicolumn{5}{l}{\footnotesize VP: lluvia detectada; FN: lluvia no detectada; FP: falsa alarma.}
+\end{tabular}
+\end{table}
+
+La Tabla~\ref{tab:confusion} detalla los aciertos y errores. Frente a la persistencia, la regresión logística detecta 59 lluvias más, pero da 115 falsas alarmas más. Si ese intercambio conviene depende del usuario: para quien teme quedar atrapado en un aguacero, perder una lluvia es más grave que una alarma innecesaria.
+
+\begin{figure}[!t]
+\centering
+\includegraphics[width=\columnwidth]{figuras/f1_modelos.pdf}
+\caption{F1 de la clase «llueve» por modelo. La línea punteada es la meta en prueba (persistencia + 0,10).}
+\label{fig:f1}
+\end{figure}
+
+\begin{figure}[!t]
+\centering
+\includegraphics[width=\columnwidth]{figuras/umbral.pdf}
+\caption{Precisión, recall y F1 de la regresión logística en prueba según el umbral. El umbral usado (0,19) se fijó antes de ver la prueba.}
+\label{fig:umbral}
+\end{figure}
+
+La Fig.~\ref{fig:umbral} muestra el compromiso del umbral: con 0,5 el recall cae por debajo de 0,15, porque el modelo rara vez supera esa probabilidad. Entre 0,10 y 0,25 el F1 es casi plano, de modo que el umbral elegido no es un punto frágil.
+
+\begin{figure}[!t]
+\centering
+\includegraphics[width=\columnwidth]{figuras/precision_recall.pdf}
+\caption{Curvas precisión-recall en prueba. Los círculos marcan el umbral usado por cada modelo; el cuadrado, la persistencia. AP: precisión promedio.}
+\label{fig:pr}
+\end{figure}
+
+La curva precisión-recall (Fig.~\ref{fig:pr}), recomendada para clases desbalanceadas~\cite{saito2015}, matiza el resultado. La persistencia cae prácticamente \emph{sobre} la curva de los modelos: si se les pidiera el mismo recall que ella (0,36), su precisión sería similar (cerca de 0,35). La ventaja de los modelos no está en ser más precisos, sino en que ofrecen una probabilidad continua que permite operar en un punto de mayor recall (0,75 en la regresión logística) sin que la precisión caiga, lo que eleva el F1. La persistencia, en cambio, es una regla fija con un único punto de operación. Ambos modelos superan con claridad al azar (precisión 0,19), con precisión promedio de 0,36 y 0,39.
+
+\subsection{¿Qué aprendió el modelo?}
+
+La importancia por permutación (Fig.~\ref{fig:importancia}) muestra que el modelo se apoya casi por completo en la época del año (el seno del mes reduce el AUC en 0,15 al desordenarlo), seguida de si llovió hoy y de la temperatura mínima. La humedad aporta muy poco. En otras palabras, gran parte de la ventaja sobre la persistencia viene de aprender la \emph{climatología}: en qué meses llueve más. Este es un hallazgo honesto pero limitante, y explica buena parte de los errores.
+
+\begin{figure}[!t]
+\centering
+\includegraphics[width=\columnwidth]{figuras/importancia.pdf}
+\caption{Importancia por permutación de cada variable en prueba (caída del AUC, 20 repeticiones).}
+\label{fig:importancia}
+\end{figure}
+
+\subsection{Análisis de errores}
+
+En prueba hubo 251 errores: 39 falsos negativos (lluvias no detectadas) y 212 falsos positivos (falsas alarmas). Cada error se clasificó con reglas explícitas sobre los datos (Tabla~\ref{tab:tipos}) y se revisaron los dos casos más confiados de cada tipo (Tabla~\ref{tab:casos}).
+
+\begin{table}[!t]
+\centering
+\caption{Errores en prueba por tipo, con hipótesis de causa}
+\label{tab:tipos}
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{p{1.95cm}cp{5.3cm}}
+\toprule
+\textbf{Tipo} & \textbf{N} & \textbf{Hipótesis de causa} \\
+\midrule
+FN1 Lluvia leve & 9 & Lluvia de 1--3 mm, apenas sobre el umbral de la etiqueta; está en el borde de la definición. \\
+FN2 Temporada seca & 5 & El modelo aprendió que en diciembre--abril casi nunca llueve; eventos de escala sinóptica no se ven desde una estación. \\
+FN3 Sin aviso & 23 & Hoy no llovió. Lluvia convectiva que se forma en horas; las mediciones del día anterior no la anticipan. \\
+FN4 Llovió hoy & 2 & En temporada seca el peso del mes domina sobre «llovió hoy». \\
+FP1 Llovizna & 44 & Llovió menos de 1 mm; el error es del umbral de la etiqueta, no del modelo. \\
+FP2 Inercia & 70 & Tras un aguacero el modelo espera que siga; muchas tormentas duran un solo día. \\
+FP3 Día húmedo & 98 & En temporada lluviosa el modelo da 20--33~\% a muchos días secos por estacionalidad. \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table*}[!t]
+\centering
+\caption{Catorce casos de error en prueba (dos por tipo). La fecha es el día de la predicción; la lluvia es la del día siguiente.}
+\label{tab:casos}
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{llcccccp{7.2cm}}
+\toprule
+\textbf{Fecha} & \textbf{Tipo} & \textbf{Lluvia hoy} & \textbf{HR mín.} & \textbf{Prob.} & \textbf{Real} & \textbf{Lluvia mañ.} & \textbf{Observación} \\
+\midrule
+02/04/2024 & FN1 & 0,0 & 63 & 0,06 & Sí & 1,7 & Final de la temporada seca; lluvia apenas sobre 1 mm. \\
+28/04/2023 & FN1 & 0,0 & 66 & 0,08 & Sí & 2,0 & Igual: primeras lluvias débiles antes de la transición. \\
+10/01/2023 & FN2 & 0,0 & 61 & 0,07 & Sí & 14,7 & Enero tiene 0~\% de días con lluvia en entrenamiento. \\
+02/01/2025 & FN2 & 0,1 & 71 & 0,08 & Sí & 117,0 & Evento de inicios de enero de 2025 atribuido a alta presión en el Atlántico, baja en Panamá y vaguada monzónica~\cite{universal2025}. \\
+11/05/2024 & FN3 & 0,0 & 46 & 0,08 & Sí & 9,4 & Día seco y poco húmedo; aguacero sin señal previa. \\
+19/05/2024 & FN3 & 0,0 & 68 & 0,12 & Sí & 8,0 & Inicio de la transición; lluvia convectiva. \\
+04/01/2025 & FN4 & 6,9 & 73 & 0,13 & Sí & 4,6 & Continuación del evento de enero de 2025; el mes pesa más que la lluvia de hoy. \\
+29/04/2023 & FN4 & 2,0 & 79 & 0,15 & Sí & 84,7 & Llovió hoy y la humedad era alta, pero abril empuja hacia «no». \\
+21/08/2024 & FP1 & 30,5 & 76 & 0,60 & No & 0,1 & Lloviznó al día siguiente; no alcanzó 1 mm. \\
+08/06/2023 & FP1 & 46,8 & 90 & 0,59 & No & 0,4 & Igual: lluvia fuerte seguida de llovizna. \\
+26/08/2024 & FP2 & 51,5 & 90 & 0,70 & No & 0,0 & Aguacero de un solo día; el modelo asumió continuidad. \\
+05/07/2024 & FP2 & 34,6 & 81 & 0,66 & No & 0,0 & Igual, en la temporada de transición. \\
+30/09/2024 & FP3 & 0,0 & 76 & 0,38 & No & 0,0 & Día húmedo de septiembre; la estacionalidad eleva la probabilidad. \\
+28/09/2023 & FP3 & 0,0 & 70 & 0,37 & No & 0,0 & Igual. \\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+Dos patrones dominan. Las falsas alarmas (84~\% de los errores) son el precio del umbral bajo: se prefirió detectar la mayoría de las lluvias. Entre los falsos negativos, el 59~\% son aguaceros que llegan después de un día seco (FN3), justo lo que una estación por sí sola no puede ver venir. El caso más costoso, 117~mm el 3 de enero de 2025 con una probabilidad de 8~\%, coincide con lluvias atípicas que la prensa local atribuyó a la interacción de sistemas de presión de gran escala~\cite{universal2025}.
+
+\subsection{Discusión}
+
+Tres observaciones ayudan a leer los resultados con cautela. Primero, el desempeño cambia entre períodos: los modelos rinden mejor en prueba que en validación, mientras que la persistencia rinde peor (0,394 frente a 0,365). Los años 2021--2022 coincidieron con el episodio prolongado de La Niña de 2020--2023, más lluvioso (21,7~\% de días previos a lluvia, frente a 19,4~\% en prueba), lo que favorece la persistencia porque las lluvias tienden a encadenarse. Con solo dos o tres años por conjunto, cualquier diferencia de pocas centésimas en F1 debe tomarse como indicativa, no concluyente.
+
+Segundo, las probabilidades del modelo son bajas en general: el promedio en días previos a lluvia es cercano al 30~\% y prácticamente nunca supera el 70~\%. El modelo es útil para \emph{ordenar} los días por riesgo (AUC~0,77), pero no ofrece certezas, lo que es coherente con un entorno estocástico y parcialmente observable.
+
+Tercero, que la regularización más fuerte y los árboles más simples ganaran el ajuste, que las variables derivadas no aportaran y que la humedad pesara tan poco sugieren que el límite no está en el modelo sino en la información disponible: una estación aislada no observa los sistemas que producen la lluvia. Esto explica por qué un modelo más complejo no habría cambiado el panorama y orienta el trabajo futuro hacia más fuentes de datos, no hacia más complejidad.
+
+\subsection{Prototipo}
+
+El prototipo en Streamlit (Fig.~\ref{fig:app}) recibe las mediciones de hoy, muestra la probabilidad de lluvia de mañana y la decisión, y permite mover el umbral para ver su efecto. La figura usa el 26/08/2024, que en la realidad fue una falsa alarma (caso FP2): con 51,5~mm y 90~\% de humedad mínima el modelo da 70~\%, pero al día siguiente no llovió.
+
+\begin{figure}[!t]
+\centering
+\includegraphics[width=0.85\columnwidth]{figuras/app.png}
+\caption{Prototipo en Streamlit con los datos del 26/08/2024.}
+\label{fig:app}
+\end{figure}
+
+\section{IA responsable y limitaciones}
+
+\begin{figure}[!t]
+\centering
+\includegraphics[width=\columnwidth]{figuras/f1_temporada.pdf}
+\caption{F1 en prueba por temporada: regresión logística frente a persistencia.}
+\label{fig:temporada}
+\end{figure}
+
+\textbf{Desempeño por subgrupo.} Como el proyecto no usa datos personales, el subgrupo natural es la temporada (Fig.~\ref{fig:temporada}). En las temporadas lluviosa y de transición el modelo supera a la persistencia (F1 0,488 frente a 0,314 y 0,497 frente a 0,457), pero en la seca es \emph{peor} (0,190 frente a 0,333): solo detectó 2 de 14 lluvias. Es el riesgo más importante, porque las lluvias atípicas de la temporada seca son precisamente las que toman a la gente desprevenida.
+
+\textbf{Impacto en grupos afectados.} Un falso negativo afecta más a quienes viven en barrios propensos a inundaciones o trabajan al aire libre; una falsa alarma tiene un costo menor pero repetido (perder un día de ventas, cancelar un evento). Con una precisión de 0,352, dos de cada tres alertas son falsas, lo que puede generar desconfianza y que la gente deje de atender las alertas.
+
+\textbf{Uso indebido.} El modelo no debe usarse para decisiones de gestión de riesgo ni de emergencia: no ve los sistemas que causan los eventos extremos y no reemplaza al IDEAM ni a la oficina de Gestión del Riesgo.
+
+\textbf{Privacidad y datos.} No hay datos personales. Sin embargo, parte de los datos son preliminares y pueden cambiar; la humedad de 2025 está incompleta; y el clima varía entre años por fenómenos como El Niño y La Niña, por lo que lo aprendido de 2010--2022 puede perder vigencia.
+
+\textbf{Mitigaciones.} (1) La app muestra la probabilidad y no solo «sí/no», junto con una advertencia de que es un ejercicio académico. (2) La app explica que el modelo falla en temporada seca y con aguaceros sin aviso. (3) El umbral es visible y ajustable, y se explica su compromiso. (4) Los resultados se reportan por temporada y no solo en promedio. (5) Se recomienda reentrenar cada año y volver a medir por temporada antes de cualquier uso. (6) En la temporada seca se podría mostrar la probabilidad sin emitir una decisión, dado que el modelo no es mejor que la persistencia.
+
+\section{Conclusiones y trabajo futuro}
+
+\textbf{Respuesta a la pregunta:} sí. La regresión logística entrenada con las mediciones diarias de la estación del aeropuerto superó a la persistencia en 0,113 de F1 en la prueba 2023--2025, por encima de la meta de 0,10 declarada antes de experimentar. La mejora es real pero modesta, y viene sobre todo de aprender la estacionalidad y de poder elegir un umbral adecuado para una clase minoritaria, más que de captar los procesos que producen la lluvia: con el mismo recall que la persistencia, el modelo no sería más preciso. El modelo detecta tres de cada cuatro días de lluvia, con muchas falsas alarmas, y no mejora a la persistencia en la temporada seca.
+
+Como trabajo futuro se propone: incorporar estaciones vecinas e información satelital o de presión atmosférica, que permitirían ver los sistemas que llegan a la ciudad; incluir índices climáticos como el ENSO; probar modelos de secuencias si se amplían los datos; y predecir la cantidad de lluvia o la probabilidad de eventos extremos, más útiles para la gestión de inundaciones.
+
+\section{Contribuciones y uso de IA generativa}
+
+\textbf{Contribuciones.} \emph{David Peláez Mejía}: revisión de la propuesta, descarga de los datos en DHIME y verificación de la licencia, código de limpieza, líneas base, modelos, evaluación y prototipo, gestión del repositorio y redacción del informe. \emph{Jose Alejandro Pereira}: borrador de la propuesta (Hito 1), carga de los datos y del cuaderno de exploración al repositorio, entradas de la bitácora y revisión del análisis de errores y de la sección de IA responsable.
+
+\textbf{Declaración de uso de IA.} Se usó Claude (Anthropic) para resumir los lineamientos, proponer temas, revisar la propuesta, guiar la descarga de datos, escribir el código, explicar el funcionamiento del modelo y redactar un primer borrador de este informe. Cada uso está registrado en \texttt{docs/bitacora\_ia.md} con lo que se aceptó o descartó y cómo se verificó. Todas las cifras del informe provienen de los archivos de \texttt{experiments/}, generados al ejecutar el código, y cada referencia se verificó en su fuente.
+
+\textbf{Reflexión.} La IA aceleró mucho el trabajo, pero se equivocó o propuso cosas inadecuadas en varios momentos, y detectarlas exigió revisar los datos y no solo el texto. Primero, indicó la estación convencional 14015020 a partir de documentos del IDEAM; al revisar la columna de código de los archivos descargados se vio que los datos diarios venían con el código 14015080, y hubo que corregirlo después de la propuesta. Segundo, su primer script para medir la cobertura asumía fechas en formato día/mes/año, tomado de una descarga de totales anuales; las descargas diarias usaban año-mes-día y el script habría fallado. Tercero, y más relevante para el método, al explicar el efecto del umbral mostró que con 0,20 la regresión logística llegaba a F1~=~0,490 en validación, casi en la meta. Aunque lo advirtió como optimista, ese número se obtuvo escogiendo el umbral con los mismos datos en que se medía, que es una forma sutil de fuga de información. Al implementar el procedimiento correcto, con el umbral elegido fuera de muestra dentro del entrenamiento, el F1 en validación fue 0,436. La lección es que un número que la IA presenta con contexto puede igual instalarse como expectativa, y que la única defensa es un protocolo de evaluación fijado de antemano.
+
+\begin{thebibliography}{99}
+\bibitem{aima} S. Russell y P. Norvig, \emph{Artificial Intelligence: A Modern Approach}, 4.ª ed. Hoboken, NJ, EE.~UU.: Pearson, 2021.
+\bibitem{breiman2001} L. Breiman, ``Random forests,'' \emph{Machine Learning}, vol.~45, no.~1, pp.~5--32, 2001.
+\bibitem{barrera2022} A. Y. Barrera-Animas, L. O. Oyedele, M. Bilal, T. D. Akinosho, J. M. Davila Delgado y L. A. Akanbi, ``Rainfall prediction: A comparative analysis of modern machine learning algorithms for time-series forecasting,'' \emph{Machine Learning with Applications}, vol.~7, art.~100204, 2022.
+\bibitem{nino2024} J. S. Niño Medina, M. J. Suarez Barón y J. A. Reyes Suarez, ``Application of deep learning for the analysis of the spatiotemporal prediction of monthly total precipitation in the Boyacá Department, Colombia,'' \emph{Hydrology}, vol.~11, no.~8, art.~127, 2024, doi: 10.3390/hydrology11080127.
+\bibitem{saito2015} T. Saito y M. Rehmsmeier, ``The precision-recall plot is more informative than the ROC plot when evaluating binary classifiers on imbalanced datasets,'' \emph{PLoS ONE}, vol.~10, no.~3, art.~e0118432, 2015.
+\bibitem{bergmeir2012} C. Bergmeir y J. M. Benítez, ``On the use of cross-validation for time series predictor evaluation,'' \emph{Information Sciences}, vol.~191, pp.~192--213, 2012.
+\bibitem{kaufman2012} S. Kaufman, S. Rosset, C. Perlich y O. Stitelman, ``Leakage in data mining: Formulation, detection, and avoidance,'' \emph{ACM Trans. Knowl. Discov. Data}, vol.~6, no.~4, art.~15, 2012, doi: 10.1145/2382577.2382579.
+\bibitem{sklearn} F. Pedregosa \emph{et al.}, ``Scikit-learn: Machine learning in Python,'' \emph{J. Mach. Learn. Res.}, vol.~12, pp.~2825--2830, 2011.
+\bibitem{dhime} Instituto de Hidrología, Meteorología y Estudios Ambientales (IDEAM), ``Consulta y descarga de datos hidrometeorológicos (DHIME),'' 2026. [En línea]. Disponible: \url{http://dhime.ideam.gov.co/atencionciudadano/}
+\bibitem{rcn2026} Noticias RCN, ``Cartagena y Santa Marta enfrentan emergencia por inundaciones, arroyos y fuertes lluvias,'' 24 oct. 2026. [En línea]. Disponible: \url{https://www.noticiasrcn.com/colombia/emergencia-en-cartagena-y-santa-marta-por-fuertes-lluvias-1075005}
+\bibitem{heraldo2025} El Heraldo, ``Lluvias generan emergencias en 10 barrios de Cartagena,'' 5 jun. 2025. [En línea]. Disponible: \url{https://www.elheraldo.co/bolivar/2025/06/05/lluvias-generan-emergencias-en-10-barrios-de-cartagena/}
+\bibitem{universal2025} El Universal, ``¿Hasta cuándo lloverá en Cartagena? Expertos hablan,'' 5 ene. 2025. [En línea]. Disponible: \url{https://www.eluniversal.com.co/cartagena/2025/01/05/hasta-cuando-llovera-en-cartagena-expertos-hablan/}
+\end{thebibliography}
+
+\end{document}

@@ -1,0 +1,5 @@
+modelo,f1_llueve,auc,precision,recall,exactitud,VP,FP,FN,VN,umbral
+Mayoritario (nunca llueve),0.0,0.5,0.0,0.0,0.783,0,0,155,558,
+Persistencia (igual que hoy),0.394,0.613,0.394,0.394,0.736,61,94,94,464,
+Regresión logística,0.436,0.739,0.377,0.516,0.71,80,132,75,426,0.26
+Random Forest,0.408,0.756,0.372,0.452,0.715,70,118,85,440,0.28

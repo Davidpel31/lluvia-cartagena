@@ -1,0 +1,28 @@
+{
+  "semilla": 42,
+  "conjunto": "prueba 2023-2025 (evaluada una sola vez)",
+  "dias_prueba": 793,
+  "dias_por_anio": {
+    "2023": 358,
+    "2024": 348,
+    "2025": 87
+  },
+  "porcentaje_lluvia": 19.4,
+  "modelo_elegido": "Regresión logística",
+  "umbral": 0.19,
+  "f1_modelo": 0.478,
+  "f1_persistencia": 0.365,
+  "mejora_f1": 0.113,
+  "meta_mejora": 0.1,
+  "meta_cumplida": true,
+  "errores_totales": 251,
+  "errores_por_tipo": {
+    "FN1 Lluvia leve (1-3 mm)": 9,
+    "FN2 Aguacero en temporada seca": 5,
+    "FN3 Aguacero sin aviso (hoy seco)": 23,
+    "FN4 Llovió hoy y el modelo no le dio peso": 2,
+    "FP1 Llovizna bajo el umbral (<1 mm)": 44,
+    "FP2 Inercia: llovió hoy, mañana no": 70,
+    "FP3 Día húmedo de temporada sin lluvia": 98
+  }
+}

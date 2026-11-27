@@ -1,0 +1,9 @@
+variable,importancia,desv
+lluvia_mm,0.0032,0.0018
+llueve_hoy,0.0115,0.005
+tmax,0.0031,0.0025
+tmin,0.0057,0.0034
+hr_max,0.0001,0.0003
+hr_min,0.0016,0.0039
+mes_sin,0.1525,0.0142
+mes_cos,0.0059,0.0033

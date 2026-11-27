@@ -2,22 +2,41 @@
 
 Proyecto final de Inteligencia Artificial (UTB). Ruta C, aprendizaje automático supervisado.
 
-Con las mediciones de hoy en la estación del Aeropuerto Rafael Núñez (IDEAM), el sistema predice si mañana lloverá (≥ 1 mm) en Cartagena. Se compara contra dos líneas base: **mayoritario** («nunca llueve») y **persistencia** («mañana será igual que hoy»).
+Con las mediciones de hoy en la estación del Aeropuerto Rafael Núñez (IDEAM), el sistema estima la probabilidad de que mañana llueva (≥ 1 mm) en Cartagena. Compara una **regresión logística** y un **Random Forest** contra dos líneas base: **mayoritario** («nunca llueve») y **persistencia** («mañana será igual que hoy»).
 
 **Integrantes:** David Peláez Mejía (T00079273) · Jose Alejandro Pereira (T00079768)
 
+## Resultado principal
+
+En la prueba final (2023–2025, evaluada una sola vez), el modelo elegido en validación, la **regresión logística**, logra **F1 = 0,478** frente a **0,365** de la persistencia. La mejora (+0,113) supera la meta declarada en el Hito 1 (+0,10).
+
+| Modelo | F1 validación | F1 prueba | AUC prueba |
+| --- | --- | --- | --- |
+| Mayoritario | 0,000 | 0,000 | 0,500 |
+| Persistencia | 0,394 | 0,365 | 0,606 |
+| **Regresión logística (elegido)** | **0,436** | **0,478** | **0,772** |
+| Random Forest | 0,408 | 0,515 | 0,784 |
+
 ## Cómo ejecutarlo
 
-Requiere Python 3.10 o superior.
+Requiere Python 3.10 a 3.13.
 
 ```bash
 git clone https://github.com/Davidpel31/lluvia-cartagena.git
 cd lluvia-cartagena
 pip install -r requirements.txt
-python src/lineas_base.py
+python src/main.py
 ```
 
-El último comando limpia los datos crudos, construye `data/processed/dataset.csv`, evalúa las líneas base en validación (2021–2022) y guarda los resultados en `experiments/`.
+`python src/main.py` corre todo el experimento (unos 2 minutos): limpieza, líneas base, ajuste de modelos, evaluación final, análisis de errores, figuras y modelo final. Los resultados quedan en `experiments/` y el modelo en `models/modelo_final.joblib`.
+
+**Prototipo** (el modelo ya viene entrenado en el repo):
+
+```bash
+streamlit run app.py
+```
+
+Se ingresan las mediciones de hoy y la app muestra la probabilidad de lluvia de mañana. El umbral de decisión se puede mover para ver su efecto.
 
 ## Datos
 
@@ -25,32 +44,35 @@ El último comando limpia los datos crudos, construye `data/processed/dataset.cs
 | --- | --- |
 | Fuente | IDEAM, sistema DHIME (dhime.ideam.gov.co/atencionciudadano) |
 | Estación | 14015080, Aeropuerto Rafael Núñez, Cartagena (Bolívar) |
-| Período | 01/01/2010 – 31/12/2025, diario (5.844 días) |
-| Variables | Día pluviométrico (precipitación, mm), temperatura máxima y mínima diaria (°C), humedad relativa calculada máxima y mínima diaria (%) |
-| Condiciones de uso | Uso bajo responsabilidad del usuario; prohibida la comercialización. Proyecto académico sin fines comerciales. Capturas de los términos en `docs/evidencia/`. |
-| Nivel de aprobación | Mezcla de datos «Definitivo» y «Preliminar» (dato crudo sujeto a cambios); se declara como limitación. |
+| Período | 01/01/2010 – 31/12/2025, diario (5.844 días; 5.254 con todas las variables) |
+| Variables | Precipitación diaria (mm), temperatura máxima y mínima (°C), humedad relativa calculada máxima y mínima (%) |
+| Condiciones de uso | Uso bajo responsabilidad del usuario; prohibida la comercialización. Proyecto académico sin fines comerciales. Capturas en `docs/evidencia/`. |
+| Nivel de aprobación | Mezcla de datos «Definitivo» y «Preliminar»; se declara como limitación. |
 
-Los archivos crudos están en `data/raw/` tal como los entrega DHIME.
+**Partición temporal** (no aleatoria, para evitar fuga de datos): entrenamiento 2010–2020, validación 2021–2022, prueba 2023–2025. La humedad de 2025 solo llega hasta febrero, así que la prueba tiene 793 días útiles.
 
-**Partición temporal** (no aleatoria, para evitar fuga de datos): entrenamiento 2010–2020, validación 2021–2022, prueba 2023–2025. La prueba solo se evalúa una vez, al final del proyecto.
+**Descartados:** el viento (la única serie diaria de DHIME termina en febrero de 2020) y variables derivadas como lluvia acumulada de 3 días o rango térmico (no mejoraron el AUC en validación cruzada).
 
-**Limpieza** (`src/preparar_datos.py`): humedad > 100 % se recorta a 100; temperatura máxima > 39 °C se marca como faltante; se descartan días con tmin > tmax. Los días sin todas las variables se excluyen al entrenar y evaluar, y todos los modelos se comparan sobre los mismos días.
+## Método
+
+1. `src/preparar_datos.py`: limpia los CSV de DHIME y crea la etiqueta `llueve_manana`.
+2. `src/lineas_base.py`: mayoritario y persistencia (Hito 2).
+3. `src/modelos.py`: búsqueda de hiperparámetros con `TimeSeriesSplit` (5 cortes) sobre 2010–2020, optimizando AUC; el umbral de decisión se elige maximizando F1 con predicciones fuera de muestra de esos cortes. El Random Forest se repite con 5 semillas. El modelo final se elige por F1 en validación.
+4. `src/evaluar_prueba.py`: reentrena con 2010–2022, evalúa una sola vez en prueba, analiza errores y métricas por temporada, genera las figuras y guarda el modelo.
+5. `app.py`: prototipo en Streamlit.
 
 ## Estructura
 
 ```
+app.py             prototipo en Streamlit
 data/raw/          CSV originales de DHIME
-data/processed/    dataset diario generado por los scripts
-src/               preparar_datos.py, lineas_base.py
+data/processed/    dataset diario generado por los scripts (no se sube)
+src/               preparar_datos.py, lineas_base.py, modelos.py, evaluar_prueba.py, main.py
+models/            modelo final entrenado
 notebooks/         exploración de los datos
-experiments/       resultados (CSV y JSON) con la semilla usada
-docs/              bitácora humano-IA y evidencia de la licencia
+experiments/       resultados (CSV y JSON), casos de error y figuras, con la semilla usada (42)
+docs/              bitácora humano-IA, evidencia de la licencia e informe
 ```
-
-## Métricas y umbral de éxito (declarados en el Hito 1)
-
-- Métrica principal: F1 de la clase «llueve». Secundaria: AUC.
-- Éxito: el mejor modelo supera el F1 de la persistencia en al menos 0,10, medido en prueba (2023–2025).
 
 ## Uso de IA
 

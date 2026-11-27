@@ -1,0 +1,55 @@
+{
+  "semilla": 42,
+  "conjunto": "validacion 2021-2022",
+  "dias_entrenamiento": 3736,
+  "dias_validacion": 713,
+  "predictores": [
+    "lluvia_mm",
+    "llueve_hoy",
+    "tmax",
+    "tmin",
+    "hr_max",
+    "hr_min",
+    "mes_sin",
+    "mes_cos"
+  ],
+  "ajuste": {
+    "Regresión logística": {
+      "mejores_parametros": {
+        "modelo__C": 0.01,
+        "modelo__class_weight": null
+      },
+      "auc_cv_media": 0.782,
+      "auc_cv_desv": 0.032,
+      "combinaciones_probadas": 8,
+      "umbral": 0.26
+    },
+    "Random Forest": {
+      "mejores_parametros": {
+        "class_weight": null,
+        "max_depth": 4,
+        "max_features": "sqrt",
+        "min_samples_leaf": 50
+      },
+      "auc_cv_media": 0.779,
+      "auc_cv_desv": 0.028,
+      "combinaciones_probadas": 48,
+      "umbral": 0.28,
+      "semillas": {
+        "semillas": [
+          0,
+          1,
+          2,
+          3,
+          4
+        ],
+        "f1_media": 0.419,
+        "f1_desv": 0.005,
+        "auc_media": 0.756,
+        "auc_desv": 0.002
+      }
+    }
+  },
+  "modelo_elegido": "Regresión logística",
+  "criterio": "mayor F1 en validación (desempate por AUC)"
+}

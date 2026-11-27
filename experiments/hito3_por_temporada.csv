@@ -1,0 +1,7 @@
+temporada,modelo,dias,dias_lluvia,f1,precision,recall
+Lluviosa (ago-nov),Regresión logística,243,85,0.488,0.341,0.859
+Lluviosa (ago-nov),Persistencia,243,85,0.314,0.31,0.318
+Seca (dic-abr),Regresión logística,382,14,0.19,0.286,0.143
+Seca (dic-abr),Persistencia,382,14,0.333,0.312,0.357
+Transición (may-jul),Regresión logística,168,55,0.497,0.377,0.727
+Transición (may-jul),Persistencia,168,55,0.457,0.48,0.436
